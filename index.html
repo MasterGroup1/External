@@ -657,7 +657,7 @@ tbody tr:hover{background:#F8FAFC}
 
     <div class="dr-drop" id="dr-drop" onclick="document.getElementById('dr-file').click()">
       <input type="file" id="dr-file" accept=".csv,.tsv,.txt,.xlsx,.xls,.xlsm" multiple style="display:none" onchange="handleReportFiles(this.files); this.value=''">
-      <div class="dr-drop-main">📥 <b>Drop files here</b> or click to choose: the <b>External SMS Stats</b> workbook (Click IDs + Scaleo Reg/FTD), a <b>Scaleo</b> export (conversions, or a daily/monthly sheet) and/or the <b>SMS Edge</b> campaigns export. CSV or Excel (every sheet is read), several at once.</div>
+      <div class="dr-drop-main">📥 <b>Drop files here</b> or click to choose: the <b>External SMS Stats</b> workbook (Click IDs + Scaleo Reg/FTD), a <b>Scaleo</b> export (Transactions → Conversions, conversions with Sub ID, or a daily/monthly sheet) and/or the <b>SMS Edge</b> campaigns export. CSV or Excel (every sheet is read), several at once.</div>
       <div class="dr-drop-status" id="dr-wh-status"></div>
     </div>
 
@@ -3190,9 +3190,57 @@ WH.parseStats = (aoa, sheetName) => {
   return { kind: 'conv', rows, skipped: 0, src: 'stats', replaceDays: [...days], late, unmatched, regs, ftds };
 };
 
+// Scaleo "Transactions → Conversions" export (Date, Conversion Status, Offer, Goal, Insights/Country,
+// Transaction ID…) — no Sub ID, so each conversion is matched in WH.recompute to the SMS Edge campaign
+// of the same brand + country that was sent most recently before it (late conversions go back to
+// the day that campaign was sent).
+WH.isTxnHeader = row => { const n = (row || []).map(WH.norm); return n.includes('goal') && n.includes('offer') && n.includes('transaction id') && !n.some(h => /\bsub ?id\b/.test(h)); };
+WH.brandKey = s => String(s == null ? '' : s).toLowerCase().replace(/\s+sms\b.*$/, '').replace(/[^a-z0-9]/g, '');
+WH.countryKey = s => {
+  const k = String(s == null ? '' : s).trim().toLowerCase();
+  return ({ 'united kingdom': 'uk', 'great britain': 'uk', 'gb': 'uk', 'england': 'uk', 'fr': 'france' })[k] || k;
+};
+WH.parseTxn = (aoa) => {
+  const hi = aoa.findIndex(r => WH.isTxnHeader(r));
+  if (hi < 0) return null;
+  const n = aoa[hi].map(WH.norm), col = (...ks) => { for (const k of ks) { const i = n.indexOf(k); if (i >= 0) return i; } return -1; };
+  const ci = { date: col('date'), status: col('conversion status', 'status'), offer: col('offer'), goal: col('goal'), txn: col('transaction id'),
+    country: col('country'), insights: col('insights'), sus: col('suspicious traffic') };
+  const rows = {}; let skipped = 0;
+  aoa.slice(hi + 1).forEach(r => {
+    if (!r || !r.some(c => String(c).trim())) return;
+    const txn = String(r[ci.txn] == null ? '' : r[ci.txn]).trim();
+    if (!txn) { skipped++; return; }
+    if (ci.status >= 0 && !/approv/i.test(String(r[ci.status]))) { skipped++; return; }   // pending / rejected
+    const g = String(r[ci.goal] == null ? '' : r[ci.goal]).toLowerCase();
+    const kind = /reg|lead|sign/.test(g) ? 'reg' : /cpa|ftd|dep|sale|first/.test(g) ? 'ftd' : null;
+    if (!kind) { skipped++; return; }
+    const raw = String(r[ci.date] == null ? '' : r[ci.date]).trim();
+    const t = WH.toISO(r[ci.date]);
+    if (!t) { skipped++; return; }
+    const tm = (raw.match(/\d{1,2}:\d{2}(:\d{2})?/) || [''])[0];
+    const co = ci.country >= 0 ? String(r[ci.country]).trim() : String(r[ci.insights] == null ? '' : r[ci.insights]).split(/[,|]/)[0].trim();
+    rows[`txn|${txn.toLowerCase()}`] = { t, ts: tm ? `${t} ${tm.length === 5 ? tm + ':00' : tm.padStart(8, '0')}` : `${t} 23:59:59`, g: kind,
+      offer: String(r[ci.offer] == null ? '' : r[ci.offer]).trim(), co, sus: ci.sus >= 0 ? String(r[ci.sus] || '').trim() : '', s: 'txn' };
+  });
+  return { kind: 'conv', rows, skipped, src: 'txn' };
+};
+// Which campaign a Transactions-export conversion belongs to: same brand + country, sent at or before the
+// conversion (latest such send within 30 days); else same brand in any country (VPN / roaming traffic).
+WH.matchTxn = (c, idx) => {
+  const bk = WH.brandKey(c.offer), ck = WH.countryKey(c.co);
+  const brands = Object.keys(idx).filter(b => b === bk || (b.length >= 3 && bk.startsWith(b)) || (bk.length >= 3 && b.startsWith(bk)));
+  const from = new Date(new Date(c.t + 'T00:00:00Z').getTime() - 30 * 86400000).toISOString().slice(0, 10);
+  const pick = list => list.filter(x => x.ts <= c.ts && x.d >= from).pop() || null;
+  let hit = null, how = 'brand+country';
+  for (const b of brands) { const h = pick(idx[b][ck] || []); if (h && (!hit || h.ts > hit.ts)) hit = h; }
+  if (!hit) { how = 'brand'; for (const b of brands) { const h = pick(idx[b]['*']); if (h && (!hit || h.ts > hit.ts)) hit = h; } }
+  return hit ? { cid: hit.id, d: hit.d, how } : null;
+};
+
 // Daily / monthly sheet → { kind: 'day'|'month', rows }; conversions export / stats workbook → kind 'conv'
 WH.parse = (aoa, sheetName) => {
-  const conv = WH.parseConv(aoa) || WH.parseStats(aoa, sheetName);
+  const conv = WH.parseTxn(aoa) || WH.parseConv(aoa) || WH.parseStats(aoa, sheetName);
   if (conv) return conv;
   const hi = aoa.findIndex(r => WH.isHeader(r));
   if (hi < 0) return null;
@@ -3218,8 +3266,24 @@ WH.parse = (aoa, sheetName) => {
 WH.recompute = () => {
   const sendDay = {};
   campaigns.forEach(c => { if (c.id != null && c.date) sendDay[c.id] = String(c.date).slice(0, 10); });
+  // brand → country → sends in time order, for Transactions-export conversions (no Sub ID)
+  const idx = {};
+  (typeof DR !== 'undefined' ? DR.rows() : []).forEach(r => {
+    const b = WH.brandKey(r.b), ck = WH.countryKey(r.co);
+    const ts = /^\d{4}-\d{2}-\d{2}[ T]\d/.test(r.created || '') && String(r.created).slice(0, 10) === r.d ? String(r.created).replace('T', ' ').slice(0, 19) : `${r.d} 00:00:00`;
+    const x = { id: r.id, d: r.d, ts };
+    idx[b] = idx[b] || { '*': [] }; (idx[b][ck] = idx[b][ck] || []).push(x); idx[b]['*'].push(x);
+  });
+  Object.values(idx).forEach(o => Object.values(o).forEach(l => l.sort((a, b) => a.ts < b.ts ? -1 : a.ts > b.ts ? 1 : 0)));
   const days = {}, camp = {};
+  WH.txnStats = { total: 0, exact: 0, brandOnly: 0, late: 0, none: 0, unmatched: [] };
   Object.values(WH.conv).forEach(c => {
+    if (c.s === 'txn') {
+      const m = WH.matchTxn(c, idx), S = WH.txnStats;
+      S.total++;
+      if (m) { c.cid = m.cid; if (m.how === 'brand') S.brandOnly++; else S.exact++; if (m.d < c.t) S.late++; }
+      else { c.cid = null; S.none++; S.unmatched.push(c); }
+    }
     let sd = sendDay[c.cid];
     if (!sd && c.md && c.t) {
       let y = +c.t.slice(0, 4);
@@ -3251,6 +3315,16 @@ WH.load = async () => {
       } catch (e) {}
     }
   }
+  // Scaleo conversions committed with the site (data/scaleo-conversions.csv), so everyone sees them
+  // even before the scaleo_* tables exist. Anything uploaded since takes precedence.
+  try {
+    const res = await fetch('data/scaleo-conversions.csv', { cache: 'no-store' });
+    if (res.ok) {
+      const p = WH.parseTxn(parseDelimited((await res.text()).replace(/^﻿/, ''), ','));
+      if (p) Object.entries(p.rows).forEach(([k, v]) => { if (!(k in WH.conv)) WH.conv[k] = v; });
+      if (p && !WH.meta) WH.meta = { file: 'scaleo-conversions.csv', at: '' };
+    }
+  } catch (e) {}
 };
 WH.save = async (parsed, meta) => {
   const target = parsed.kind === 'month' ? 'months' : parsed.kind === 'conv' ? 'conv' : 'rows';
@@ -3384,6 +3458,16 @@ async function handleReportFiles(fileList) {
             msgs.push(`<span class="ok">Scaleo conversions: ${v.filter(c => c.g === 'reg').length} regs and ${v.filter(c => c.g === 'ftd').length} FTDs loaded</span>` +
               (ds.length ? ` (${DR.dayLabel(ds[0])} – ${DR.dayLabel(ds[ds.length - 1])})` : '') + ` from ${where}` +
               (wh.skipped ? ` · ${wh.skipped} test/other rows skipped` : ''));
+            if (wh.src === 'txn') {
+              WH.recompute();
+              const mine = Object.keys(wh.rows).map(k => WH.conv[k]).filter(Boolean);
+              const sent = {}; campaigns.forEach(x => { sent[x.id] = String(x.date || '').slice(0, 10); });
+              const late = mine.filter(c => c.cid != null && sent[c.cid] && c.t > sent[c.cid]).length;
+              const none = mine.filter(c => c.cid == null);
+              msgs.push(`↳ matched to SMS Edge campaigns by brand + country: <b>${mine.length - none.length}</b> of ${mine.length}` +
+                (late ? ` · <b>${late}</b> late conversions credited back to the day their campaign was sent` : '') +
+                (none.length ? ` · <span class="err">${none.length} with no SMS Edge send of that brand in the 30 days before</span> (kept on their conversion day: ${none.map(c => DR.esc(c.offer.replace(/\s+SMS\b.*/i, '')) + ' ' + DR.esc(c.co) + ' ' + c.t.slice(5)).join(', ')})` : ''));
+            }
           } else msgs.push(wh.kind === 'month'
             ? `<span class="ok">Scaleo monthly: ${keys.length} months loaded</span> (${DR.monthLabel(keys[0])} – ${DR.monthLabel(keys[keys.length - 1])}) from ${where}`
             : `<span class="ok">Scaleo daily: ${keys.length} days loaded</span> (${DR.dayLabel(keys[0])} – ${DR.dayLabel(keys[keys.length - 1])}) from ${where}`);
