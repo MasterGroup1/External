@@ -35,6 +35,8 @@ fs.mkdirSync(dist);
 for (const file of ['index.html', 'styles.css', 'script.js']) {
   fs.copyFileSync(path.join(root, file), path.join(dist, file));
 }
+// Data files the dashboard loads at startup (e.g. data/scaleo-conversions.csv)
+if (fs.existsSync(path.join(root, 'data'))) fs.cpSync(path.join(root, 'data'), path.join(dist, 'data'), { recursive: true });
 
 const config = { supabaseUrl: supabaseUrl.replace(/\/$/, ''), supabaseAnonKey };
 fs.writeFileSync(
