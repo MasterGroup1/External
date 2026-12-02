@@ -755,12 +755,24 @@ tbody tr:hover{background:#F8FAFC}
     </div>
 
     <div class="card" id="dr-cmp-card" style="margin-top:16px;display:none">
-      <div class="card-title dr-ct">SMS Edge vs Scaleo by day</div>
-      <div class="dr-sub">SMS Edge counts conversions on the day of the send; Scaleo conversions are credited back to the day their campaign was sent, including ones that came in later. "Late" = Scaleo minus SMS Edge.</div>
+      <div class="tg-head" style="margin-bottom:8px">
+        <div class="card-title dr-ct" style="margin:0" id="dr-sx-title">SMS Edge vs Scaleo by day</div>
+        <div class="dr-filters" style="margin:0">
+          <button type="button" class="tg-btn" onclick="DR.sxStep(1)" title="Previous send day">‹</button>
+          <label class="dr-pick">Day <select id="dr-sx-day" onchange="DR.sxDay = this.value; renderDailyReport()"></select></label>
+          <button type="button" class="tg-btn" onclick="DR.sxStep(-1)" title="Next send day">›</button>
+        </div>
+      </div>
+      <div class="dr-sub">One row per campaign sent that day, like the External SMS Stats sheet. SMS Edge columns come from the SMS Edge export; Scaleo Reg / FTD are every Scaleo conversion credited to the campaign, including late ones. Click ID and Brand Reg / FTD come from the External SMS Stats sheet when it has been uploaded for that day. <span style="background:#FEF3C7;padding:0 4px;border-radius:3px">Amber</span> = Scaleo differs from SMS Edge.</div>
+      <div class="dr-wrap"><table class="dr-table">
+        <thead><tr><th>Campaign</th><th>Geo</th><th>SMS Edge sent</th><th>SMS Edge clicks</th><th>SMS Edge reg</th><th>SMS Edge FTDs</th><th>SMS Edge CTR</th><th>Click ID</th><th>Scaleo reg</th><th>Scaleo FTD</th><th>Brand reg</th><th>Brand FTD</th></tr></thead>
+        <tbody id="dr-sx"></tbody>
+      </table></div>
+      <details class="rg-more" style="margin-top:12px"><summary>Daily totals · last 30 days</summary>
       <div class="dr-wrap"><table class="dr-table">
         <thead><tr><th>Day</th><th>Spend</th><th>SMS leads</th><th>Scaleo regs</th><th>SMS sales</th><th>Scaleo FTDs</th><th>Late FTDs</th><th>Cost per FTD</th><th>First deposits</th><th>All deposits</th><th>NGR</th><th>NGR ÷ spend</th></tr></thead>
         <tbody id="dr-cmp"></tbody>
-      </table></div>
+      </table></div></details>
     </div>
 
     <div class="card" style="margin-top:16px" id="dr-camps-card">
@@ -3159,7 +3171,8 @@ WH.parseConv = (aoa) => {
 WH.isStatsHeader = row => { const n = (row || []).map(WH.norm); return n.includes('campaign') && n.some(h => /\bclick ?id\b/.test(h)) && n.some(h => /^scaleo (reg|ftd)/.test(h)); };
 WH.sheetDay = (name) => {
   const s = String(name || '').trim();
-  let m = s.match(/^(\d{1,2})[.\-\/ ](\d{1,2})[.\-\/ ](\d{2,4})$/);
+  // "131126", "13.11.26" or a file name such as "External SMS Stats - 27_11_26"
+  let m = s.match(/^(\d{1,2})[.\-\/ _](\d{1,2})[.\-\/ _](\d{2,4})$/) || s.match(/(?:^|\D)(\d{1,2})[.\-\/_](\d{1,2})[.\-\/_](\d{2,4})(?!\d)/);
   if (!m) { const d = s.replace(/\D/g, ''); m = d.length === 6 ? [0, d.slice(0, 2), d.slice(2, 4), d.slice(4)] : d.length === 5 ? [0, d.slice(0, 1), d.slice(1, 3), d.slice(3)] : d.length === 8 ? [0, d.slice(0, 2), d.slice(2, 4), d.slice(4)] : null; }
   if (!m) return null;
   let [dd, mm, yy] = [+m[1], +m[2], +m[3]]; if (yy < 100) yy += 2000;
@@ -3182,6 +3195,9 @@ WH.parseStats = (aoa, sheetName) => {
     if (!day) return;
     days.add(day);
     const sreg = Math.round(WH.num(r[ci.sreg])), sftd = Math.round(WH.num(r[ci.sftd]));
+    // the brand's own Reg / FTD for this campaign (also marks the campaign as covered by the sheet)
+    const breg = ci.breg >= 0 ? Math.round(WH.num(r[ci.breg])) : 0, bftd = ci.bftd >= 0 ? Math.round(WH.num(r[ci.bftd])) : 0;
+    rows[`brand|${day}|${name.toLowerCase()}`] = { t: day, g: 'brand', breg, bftd, s: 'stats', camp: name, cid: null };
     if (!sreg && !sftd) return;
     // Click IDs: "244680-1113-298… (FTD) / 244680-1113-317…"
     const clicks = [];
@@ -3217,6 +3233,11 @@ WH.countryKey = s => {
   const k = String(s == null ? '' : s).trim().toLowerCase();
   return ({ 'united kingdom': 'uk', 'great britain': 'uk', 'gb': 'uk', 'england': 'uk', 'fr': 'france' })[k] || k;
 };
+// Test conversions to drop everywhere (uploads, saved browser data, built-in file), by Scaleo Transaction ID.
+WH.IGNORE_TXN = new Set([
+  'ef93e13e-bc37-4b80-b7c3-de3ac5aa8efd',   // Casinok Georgia 2026-11-09 (test)
+  '5f806a1a-d7a5-4e6e-ad93-e4c07368bffc',   // Highspin Germany 2026-11-03 (test)
+]);
 WH.parseTxn = (aoa) => {
   const hi = aoa.findIndex(r => WH.isTxnHeader(r));
   if (hi < 0) return null;
@@ -3228,6 +3249,7 @@ WH.parseTxn = (aoa) => {
     if (!r || !r.some(c => String(c).trim())) return;
     const txn = String(r[ci.txn] == null ? '' : r[ci.txn]).trim();
     if (!txn) { skipped++; return; }
+    if (WH.IGNORE_TXN.has(txn.toLowerCase())) return;                                     // known test conversion
     if (ci.status >= 0 && !/approv/i.test(String(r[ci.status]))) { skipped++; return; }   // pending / rejected
     const g = String(r[ci.goal] == null ? '' : r[ci.goal]).toLowerCase();
     const kind = /reg|lead|sign/.test(g) ? 'reg' : /cpa|ftd|dep|sale|first/.test(g) ? 'ftd' : null;
@@ -3281,6 +3303,7 @@ WH.parse = (aoa, sheetName) => {
 // Credit every conversion to the day its campaign was sent (campaign ID → campaign date;
 // otherwise the MMDD in the Sub ID; otherwise the conversion date) → WH.eff (by day) + WH.camp (by campaign)
 WH.recompute = () => {
+  WH.IGNORE_TXN.forEach(id => { delete WH.conv[`txn|${id}`]; });
   const sendDay = {};
   campaigns.forEach(c => { if (c.id != null && c.date) sendDay[c.id] = String(c.date).slice(0, 10); });
   // brand → country → sends in time order, for Transactions-export conversions (no Sub ID)
@@ -3292,9 +3315,36 @@ WH.recompute = () => {
     idx[b] = idx[b] || { '*': [] }; (idx[b][ck] = idx[b][ck] || []).push(x); idx[b]['*'].push(x);
   });
   Object.values(idx).forEach(o => Object.values(o).forEach(l => l.sort((a, b) => a.ts < b.ts ? -1 : a.ts > b.ts ? 1 : 0)));
-  const days = {}, camp = {};
-  WH.txnStats = { total: 0, exact: 0, brandOnly: 0, late: 0, none: 0, unmatched: [] };
+  // Stats-sheet rows saved before their campaign was loaded: find the campaign by name + send day
+  const drRows = typeof DR !== 'undefined' ? DR.rows() : [];
+  const byNameDay = {}, byId = {};
+  drRows.forEach(r => { byNameDay[`${String(r.name || '').trim().toLowerCase()}|${r.d}`] = r; byId[r.id] = r; });
+  WH.statsDays = new Set();
   Object.values(WH.conv).forEach(c => {
+    if (c.s !== 'stats') return;
+    WH.statsDays.add(c.t);
+    if (c.cid == null && c.camp) { const r = byNameDay[`${c.camp.toLowerCase()}|${c.t}`]; if (r) c.cid = r.id; }
+  });
+  // The same conversion can be in the stats sheet / Sub ID export (exact campaign) AND in the
+  // Transactions export (matched by brand + country). The exact one wins: each claims one
+  // Transactions conversion of the same brand, country and goal from its send day on.
+  const txns = Object.values(WH.conv).filter(c => c.s === 'txn');
+  txns.forEach(c => { c.dup = false; });
+  const brandHit = (a, b) => a === b || (a.length >= 3 && b.startsWith(a)) || (b.length >= 3 && a.startsWith(b));
+  Object.values(WH.conv).filter(c => c.s !== 'txn' && (c.g === 'reg' || c.g === 'ftd') && byId[c.cid])
+    .sort((a, b) => byId[a.cid].d.localeCompare(byId[b.cid].d))
+    .forEach(e => {
+      const r = byId[e.cid], bk = WH.brandKey(r.b), ck = WH.countryKey(r.co);
+      const end = new Date(Date.parse(r.d + 'T00:00:00Z') + 30 * 86400000).toISOString().slice(0, 10);
+      const cands = txns.filter(t => !t.dup && t.g === e.g && t.t >= r.d && t.t <= end && brandHit(WH.brandKey(t.offer), bk))
+        .sort((a, b) => (WH.countryKey(a.co) === ck ? 0 : 1) - (WH.countryKey(b.co) === ck ? 0 : 1) || a.ts.localeCompare(b.ts));
+      if (cands[0]) cands[0].dup = true;
+    });
+  const days = {}, camp = {};
+  WH.txnStats = { total: 0, exact: 0, brandOnly: 0, late: 0, none: 0, dup: 0, unmatched: [] };
+  Object.values(WH.conv).forEach(c => {
+    if (c.g === 'brand') return;                                      // brand's own figures, shown in the day sheet only
+    if (c.s === 'txn' && c.dup) { WH.txnStats.dup++; return; }        // already counted from the stats sheet / Sub ID
     if (c.s === 'txn') {
       const m = WH.matchTxn(c, idx), S = WH.txnStats;
       S.total++;
@@ -3332,15 +3382,21 @@ WH.load = async () => {
       } catch (e) {}
     }
   }
-  // Scaleo conversions committed with the site (data/scaleo-conversions.csv), so everyone sees them
-  // even before the scaleo_* tables exist. Anything uploaded since takes precedence.
+  // Scaleo files committed with the site (listed in data/index.json: the Transactions export and
+  // External SMS Stats day sheets), so everyone sees them even before the scaleo_* tables exist.
+  // Anything uploaded since takes precedence.
   try {
-    const res = await fetch('data/scaleo-conversions.csv', { cache: 'no-store' });
-    if (res.ok) {
-      const p = WH.parseTxn(parseDelimited((await res.text()).replace(/^﻿/, ''), ','));
-      if (p) Object.entries(p.rows).forEach(([k, v]) => { if (!(k in WH.conv)) WH.conv[k] = v; });
-      if (p && !WH.meta) WH.meta = { file: 'scaleo-conversions.csv', at: '' };
-    }
+    const ir = await fetch('data/index.json', { cache: 'no-store' });
+    const files = ir.ok ? await ir.json() : ['scaleo-conversions.csv'];
+    await Promise.all(files.map(async f => {
+      try {
+        const res = await fetch('data/' + encodeURIComponent(f), { cache: 'no-store' });
+        if (!res.ok) return;
+        const p = WH.parse(parseDelimited((await res.text()).replace(/^﻿/, ''), ','), f.replace(/\.[^.]+$/, ''));
+        if (p && p.kind === 'conv') Object.entries(p.rows).forEach(([k, v]) => { if (!(k in WH.conv)) WH.conv[k] = v; });
+      } catch (e) {}
+    }));
+    if (!WH.meta) WH.meta = { file: files.join(', '), at: '' };
   } catch (e) {}
 };
 WH.save = async (parsed, meta) => {
@@ -3455,7 +3511,8 @@ async function handleReportFiles(fileList) {
       const stats = { sheets: 0, days: [], regs: 0, ftds: 0, late: 0, unmatched: 0 };
       for (const sh of sheets) {
         const where = DR.esc(file.name) + (sheets.length > 1 ? ` › ${DR.esc(sh.name)}` : '');
-        const wh = WH.parse(sh.aoa, sh.name);
+        // a CSV has no sheet name: the day comes from the file name ("External SMS Stats - 27_11_26.csv")
+        const wh = WH.parse(sh.aoa, sh.name || file.name.replace(/\.[^.]+$/, ''));
         if (wh && wh.src === 'stats') {
           // External SMS Stats workbook: one sheet per day, summarised once per file below
           used++;
@@ -3646,6 +3703,11 @@ const DR = {
       const now = DR.sum(rs);
       return { key: k, now, flag: now.sales > 0 ? 'Converting' : now.leads > 0 ? 'Leads, no sales' : 'No leads' };
     }).sort((a, b) => b.now.spend - a.now.spend);
+  },
+  // SMS Edge vs Scaleo sheet: step to the previous (+1) / next (-1) send day
+  sxStep(n) {
+    const ds = DR._sxDays || [], i = ds.indexOf(DR._sxCur);
+    if (ds[i + n]) { DR.sxDay = ds[i + n]; renderDailyReport(); }
   },
   // Chart bar → show exactly those sends in Campaigns sent
   drillTo(from, to, brand, geo) {
@@ -3848,6 +3910,41 @@ function renderDailyReport() {
         <td>${cell(DR.eur(w && w.ftds ? s.spend / w.ftds : null))}</td><td>${cell(DR.eur(w && w.firstDep))}</td><td>${cell(DR.eur(w && w.deposits))}</td>
         <td>${cell(DR.eur(w && w.ngr))}</td><td>${cell(x(w && w.ngr != null && s.spend ? w.ngr / s.spend : null))}</td></tr>`;
     }).join('') || '<tr><td colspan="12" class="dr-empty">No overlapping days.</td></tr>';
+    // clicking a day in the totals opens it in the per-campaign table above
+    document.querySelectorAll('#dr-cmp tr').forEach((tr, i) => { if (cmpDays[i]) { tr.style.cursor = 'pointer'; tr.title = 'Show the campaigns of this day'; tr.onclick = () => { DR.sxDay = cmpDays[i]; renderDailyReport(); document.getElementById('dr-cmp-card').scrollIntoView({ behavior: 'smooth', block: 'start' }); }; } });
+
+    // Per-campaign sheet for one send day (same layout as the External SMS Stats workbook)
+    const sxDays = days;
+    const sxDay = sxDays.includes(DR.sxDay) ? DR.sxDay : day;
+    DR._sxDays = sxDays; DR._sxCur = sxDay;
+    document.getElementById('dr-sx-day').innerHTML = sxDays.map(d => `<option value="${d}"${d === sxDay ? ' selected' : ''}>${DR.dayLabel(d)}${WH.statsDays && WH.statsDays.has(d) ? ' · sheet' : ''}</option>`).join('');
+    const sxRows = rows.filter(r => r.d === sxDay).sort((a, b) => a.co.localeCompare(b.co) || (b.sent || 0) - (a.sent || 0));
+    const clicksOf = {}, brandOf = {};
+    Object.entries(WH.conv).forEach(([k, c]) => {
+      if (c.cid == null) return;
+      if (c.g === 'brand') { const o = brandOf[c.cid] = brandOf[c.cid] || { reg: 0, ftd: 0 }; o.reg += +c.breg || 0; o.ftd += +c.bftd || 0; return; }
+      if (c.s === 'txn' || c.dup) return;
+      const m = k.match(/^(\d{5,}-\d{4}-\d+)/);
+      if (m) (clicksOf[c.cid] = clicksOf[c.cid] || new Set()).add(m[1] + (c.g === 'ftd' ? ' (FTD)' : ''));
+    });
+    // a click that converted to FTD also shows as a reg: list it once, marked (FTD)
+    const clickTxt = id => { const s = clicksOf[id]; if (!s) return ''; const a = [...s]; return a.filter(x => x.endsWith('(FTD)') || !s.has(x + ' (FTD)')).join(' / '); };
+    const diff = (a, b) => a !== b ? ' style="background:#FEF3C7"' : '';
+    const T = { sent: 0, clicks: 0, leads: 0, sales: 0, sreg: 0, sftd: 0, breg: 0, bftd: 0, hasB: false };
+    const sxHtml = sxRows.map(r => {
+      const w = WH.camp[r.id] || { regs: 0, ftds: 0 }, b = brandOf[r.id];
+      T.sent += +r.sent || 0; T.clicks += +r.clicks || 0; T.leads += +r.leads || 0; T.sales += +r.sales || 0; T.sreg += w.regs; T.sftd += w.ftds;
+      if (b) { T.hasB = true; T.breg += b.reg; T.bftd += b.ftd; }
+      return `<tr><td>${DR.esc(r.name)}</td><td>${DR.esc(r.co)}</td><td>${DR.int(r.sent)}</td><td>${DR.int(r.clicks)}</td><td>${DR.int(r.leads)}</td><td>${DR.int(r.sales)}</td>
+        <td>${DR.pct(r.sent ? r.clicks / r.sent : null)}</td><td style="font-size:11px;color:#475569;white-space:normal;min-width:150px">${DR.esc(clickTxt(r.id))}</td>
+        <td${diff(w.regs, +r.leads || 0)}>${w.regs || ''}</td><td${diff(w.ftds, +r.sales || 0)}><b>${w.ftds || ''}</b></td>
+        <td>${b && b.reg ? b.reg : ''}</td><td>${b && b.ftd ? b.ftd : ''}</td></tr>`;
+    }).join('');
+    document.getElementById('dr-sx').innerHTML = sxRows.length
+      ? sxHtml + `<tr style="border-top:2px solid #CBD5E1;font-weight:600"><td>Total · ${sxRows.length} campaigns</td><td></td><td>${DR.int(T.sent)}</td><td>${DR.int(T.clicks)}</td><td>${DR.int(T.leads)}</td><td>${DR.int(T.sales)}</td>
+        <td>${DR.pct(T.sent ? T.clicks / T.sent : null)}</td><td></td><td>${DR.int(T.sreg)}</td><td>${DR.int(T.sftd)}</td><td>${T.hasB ? DR.int(T.breg) : '<span class="m">—</span>'}</td><td>${T.hasB ? DR.int(T.bftd) : '<span class="m">—</span>'}</td></tr>`
+      : '<tr><td colspan="12" class="dr-empty">No campaigns sent that day.</td></tr>';
+    document.getElementById('dr-sx-title').textContent = `SMS Edge vs Scaleo · ${DR.dayLabel(sxDay)}`;
   }
 
   // Trend chart: period + brand + country, grouped by send day / week / month. Click a bar → Campaigns sent.
@@ -4273,13 +4370,14 @@ function renderWarehouseStatus() {
   const days = Object.keys(WH.rows).sort();
   const months = Object.keys(WH.months).sort();
   const parts = [];
-  const conv = Object.values(WH.conv);
+  const conv = Object.values(WH.conv).filter(c => !c.dup && (c.g === 'reg' || c.g === 'ftd'));
   if (conv.length) { const ds = conv.map(c => c.t).filter(Boolean).sort(); parts.push(`<b>${conv.filter(c => c.g === 'reg').length} regs and ${conv.filter(c => c.g === 'ftd').length} FTDs</b>` + (ds.length ? ` (${DR.dayLabel(ds[0])} – ${DR.dayLabel(ds[ds.length - 1])})` : '')); }
   if (days.length) parts.push(`<b>${days.length} days</b> (${DR.dayLabel(days[0])} – ${DR.dayLabel(days[days.length - 1])})`);
   if (months.length) parts.push(`<b>${months.length} months</b> (${DR.monthLabel(months[0])} – ${DR.monthLabel(months[months.length - 1])})`);
   const summary = parts.length
     ? `Scaleo data on file: ${parts.join(' and ')}` +
-      (WH.meta ? ` · last upload ${DR.esc(WH.meta.file)} on ${new Date(WH.meta.at).toLocaleString('en-GB', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })}` : '') +
+      (WH.meta && !WH.meta.at ? ` · from ${DR.esc(WH.meta.file)} (built in)` : '') +
+      (WH.meta && WH.meta.at ? ` · last upload ${DR.esc(WH.meta.file)} on ${new Date(WH.meta.at).toLocaleString('en-GB', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })}` : '') +
       (WH.db ? ' · saved for everyone' : ' · <span title="Run docs/scaleo_data.sql in Supabase to share it with everyone">saved in this browser only</span>')
     : 'No Scaleo data yet — the report below uses SMS Edge same-day conversions only.';
   st.innerHTML = (WH.lastMsg ? WH.lastMsg + '<br>' : '') + summary;
