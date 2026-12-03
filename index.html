@@ -3366,6 +3366,7 @@ WH.recompute = () => {
   WH.eff = { ...WH.rows, ...days };   // conversions (exact) win over a summary sheet for the same day
   WH.convLast = Object.values(WH.conv).map(c => c.t).filter(Boolean).sort().pop() || null;
   WH.camp = camp;
+  if (WH.matchMsg) WH.matchMsg();
 };
 WH.load = async () => {
   try { const j = JSON.parse(localStorage.getItem(WH.LS) || 'null'); if (j) { WH.rows = j.rows || {}; WH.months = j.months || {}; WH.conv = j.conv || {}; WH.meta = j.meta || null; } } catch (e) {}
@@ -3533,14 +3534,10 @@ async function handleReportFiles(fileList) {
               (ds.length ? ` (${DR.dayLabel(ds[0])} – ${DR.dayLabel(ds[ds.length - 1])})` : '') + ` from ${where}` +
               (wh.skipped ? ` · ${wh.skipped} test/other rows skipped` : ''));
             if (wh.src === 'txn') {
-              WH.recompute();
-              const mine = Object.keys(wh.rows).map(k => WH.conv[k]).filter(Boolean);
-              const sent = {}; campaigns.forEach(x => { sent[x.id] = String(x.date || '').slice(0, 10); });
-              const late = mine.filter(c => c.cid != null && sent[c.cid] && c.t > sent[c.cid]).length;
-              const none = mine.filter(c => c.cid == null);
-              msgs.push(`↳ matched to SMS Edge campaigns by brand + country: <b>${mine.length - none.length}</b> of ${mine.length}` +
-                (late ? ` · <b>${late}</b> late conversions credited back to the day their campaign was sent` : '') +
-                (none.length ? ` · <span class="err">${none.length} with no SMS Edge send of that brand in the 30 days before</span> (kept on their conversion day: ${none.map(c => DR.esc(c.offer.replace(/\s+SMS\b.*/i, '')) + ' ' + DR.esc(c.co) + ' ' + c.t.slice(5)).join(', ')})` : ''));
+              // Filled in by WH.matchMsg(), which re-runs on every recompute: campaigns dropped in the
+              // same batch, or still loading from the database, are then included.
+              WH.lastTxnKeys = Object.keys(wh.rows);
+              msgs.push('<span id="wh-match"></span>');
             }
           } else msgs.push(wh.kind === 'month'
             ? `<span class="ok">Scaleo monthly: ${keys.length} months loaded</span> (${DR.monthLabel(keys[0])} – ${DR.monthLabel(keys[keys.length - 1])}) from ${where}`
@@ -3567,8 +3564,21 @@ async function handleReportFiles(fileList) {
     msgs.push(n ? `<span class="ok">SMS Edge: ${n} campaigns loaded</span> from ${where}` : `<span class="err">${where}: no campaign rows found</span>`);
   }
   setUploadMsg(msgs.join('<br>'), msgs.every(m => m.includes('class="err"')));
+  WH.recompute();
   if (document.getElementById('dailyreport')?.classList.contains('active')) renderDailyReport();
 }
+// "matched to SMS Edge campaigns…" line for the last Transactions upload, kept current with the campaigns.
+WH.matchMsg = () => {
+  const el = document.getElementById('wh-match');
+  if (!el || !WH.lastTxnKeys) return;
+  const mine = WH.lastTxnKeys.map(k => WH.conv[k]).filter(c => c && !c.dup);
+  const sent = {}; campaigns.forEach(x => { sent[x.id] = String(x.date || '').slice(0, 10); });
+  const late = mine.filter(c => c.cid != null && sent[c.cid] && c.t > sent[c.cid]).length;
+  const none = mine.filter(c => c.cid == null);
+  el.innerHTML = `↳ matched to SMS Edge campaigns by brand + country: <b>${mine.length - none.length}</b> of ${mine.length}` +
+    (late ? ` · <b>${late}</b> late conversions credited back to the day their campaign was sent` : '') +
+    (none.length ? ` · <span class="err">${none.length} with no SMS Edge send of that brand in the 30 days before</span> (kept on their conversion day: ${none.map(c => DR.esc(c.offer.replace(/\s+SMS\b.*/i, '')) + ' ' + DR.esc(c.co) + ' ' + c.t.slice(5)).join(', ')})` : '');
+};
 
 (() => {
   const z = document.getElementById('dr-drop');
